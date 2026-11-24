@@ -7,6 +7,16 @@ type MoveSubscriber = {
 
 let isConnected = $state(false);
 let isConnecting = $state(false);
+let isWatchingAdvertisements = $state(false);
+
+const AUTO_CONNECT_STORAGE_KEY = 'f2l_bluetooth_auto_connect';
+function loadAutoConnectPref(): boolean {
+	if (typeof localStorage === 'undefined') return true;
+	const val = localStorage.getItem(AUTO_CONNECT_STORAGE_KEY);
+	return val === null ? true : val === 'true';
+}
+
+let autoConnectEnabled = $state(loadAutoConnectPref());
 let deviceName = $state<string | null>(null);
 let deviceId = $state<string | null>(null);
 let deviceMac = $state<string | null>(null);
@@ -183,6 +193,21 @@ export const bluetoothState = {
 	},
 	setIsConnecting(connecting: boolean) {
 		isConnecting = connecting;
+	},
+	get isWatchingAdvertisements() {
+		return isWatchingAdvertisements;
+	},
+	setIsWatchingAdvertisements(watching: boolean) {
+		isWatchingAdvertisements = watching;
+	},
+	get autoConnectEnabled() {
+		return autoConnectEnabled;
+	},
+	setAutoConnectEnabled(enabled: boolean) {
+		autoConnectEnabled = enabled;
+		if (typeof localStorage !== 'undefined') {
+			localStorage.setItem(AUTO_CONNECT_STORAGE_KEY, String(enabled));
+		}
 	},
 	// Move subscription methods
 	subscribeToMoves(id: string, callback: (move: string) => void, priority: number) {

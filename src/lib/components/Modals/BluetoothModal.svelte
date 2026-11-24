@@ -11,7 +11,13 @@
 	import type { TwistyPlayerElement } from '$lib/types/twisty';
 
 	import MacAddressModal from './MacAddressModal.svelte';
-	import { connectCube, disconnectCube } from '$lib/bluetooth/actions';
+	import {
+		connectCube,
+		disconnectCube,
+		startAutoConnectWatcher,
+		stopAutoConnectWatcher,
+		setUserManualDisconnect
+	} from '$lib/bluetooth';
 
 	let { open = $bindable(false) } = $props();
 
@@ -90,6 +96,16 @@
 				el.alg = '';
 				el.jumpToStart();
 			}
+		}
+	}
+
+	function onToggleAutoConnect(enabled: boolean) {
+		bluetoothState.setAutoConnectEnabled(enabled);
+		if (enabled) {
+			setUserManualDisconnect(false);
+			startAutoConnectWatcher();
+		} else {
+			stopAutoConnectWatcher();
 		}
 	}
 
@@ -304,6 +320,28 @@
 						</div>
 					{/each}
 				</div>
+			</div>
+		{/if}
+
+		<!-- Auto-connect toggle -->
+		{#if savedCubesState.cubes.length > 0}
+			<div
+				class="flex items-center justify-between rounded-lg border border-gray-200 bg-gray-50 p-3 dark:border-gray-700 dark:bg-gray-800"
+			>
+				<div class="flex flex-col text-left">
+					<span class="text-sm font-semibold text-gray-900 dark:text-white"
+						>Auto-connect to nearby cubes</span
+					>
+					<span class="text-xs text-gray-500 dark:text-gray-400">
+						Connects automatically when you turn a saved cube
+					</span>
+				</div>
+				<Toggle
+					checked={bluetoothState.autoConnectEnabled}
+					onchange={(e) => onToggleAutoConnect((e.target as HTMLInputElement).checked)}
+					color="blue"
+					class="shrink-0"
+				/>
 			</div>
 		{/if}
 

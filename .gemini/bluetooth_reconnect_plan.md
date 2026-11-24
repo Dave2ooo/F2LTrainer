@@ -151,5 +151,5 @@ Detect if the browser supports persistent permissions and guide users who haven'
 
 - [x] **Step 1:** Core Engine (`connectPermittedDevice` & `bluetoothDeviceId` tracking)
 - [x] **Step 2:** One-Click Manual Reconnect (`connectCube` enhancements & timeouts)
-- [ ] **Step 3:** Background Advertisement Watcher (`watchAdvertisements` & UI toggle)
+- [x] **Step 3:** Background Advertisement Watcher (`watchAdvertisements` & UI toggle)
 - [ ] **Step 4:** Capability Detection & Modal Helper Callout

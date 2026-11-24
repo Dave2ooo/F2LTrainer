@@ -1,6 +1,12 @@
 import { bluetoothState } from './store.svelte';
 import { savedCubesState, type SavedCube } from './savedCubes.svelte';
 import { connectSmartCube, getRegisteredProtocols, type SmartCubeConnection } from 'smartcube-web-bluetooth';
+import {
+	startAutoConnectWatcher,
+	stopAutoConnectWatcher,
+	setUserManualDisconnect,
+	getUserManualDisconnect
+} from './autoConnect.svelte';
 
 let activeConnection: SmartCubeConnection | null = null;
 let activeSubscription: { unsubscribe(): void } | null = null;
@@ -67,6 +73,9 @@ async function setupActiveConnection(
 			} else if (event.type === 'DISCONNECT') {
 				bluetoothState.setConnected(false);
 				cleanupConnection();
+				if (!getUserManualDisconnect() && bluetoothState.autoConnectEnabled) {
+					startAutoConnectWatcher();
+				}
 			}
 		},
 		error: (err: any) => {
@@ -117,7 +126,11 @@ export async function connectPermittedDevice(
 	if (!device) throw new Error('No BluetoothDevice provided');
 	if (bluetoothState.isConnected) throw new Error('Already connected');
 
+	setUserManualDisconnect(false);
+	stopAutoConnectWatcher();
+
 	const wasConnecting = bluetoothState.isConnecting;
+
 	bluetoothState.setIsConnecting(true);
 	bluetoothState.setErrorMessage(null);
 	bluetoothState.setStatusMessage(`Reconnecting to ${savedCube?.customName || device.name || 'cube'}…`);
@@ -222,6 +235,9 @@ export async function connectCube(savedCube?: SavedCube) {
 	if (bluetoothState.isConnecting) return;
 	if (bluetoothState.isConnected) return;
 
+	setUserManualDisconnect(false);
+	stopAutoConnectWatcher();
+
 	bluetoothState.setIsConnecting(true);
 	bluetoothState.setErrorMessage(null);
 	bluetoothState.setStatusMessage(null);
@@ -319,6 +335,8 @@ export async function connectCube(savedCube?: SavedCube) {
 
 export async function disconnectCube() {
 	console.log('[F2LTrainer] User requested disconnect');
+	setUserManualDisconnect(true);
+	stopAutoConnectWatcher();
 	if (activeConnection) {
 		try {
 			await activeConnection.disconnect();
