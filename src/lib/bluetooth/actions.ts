@@ -1,6 +1,6 @@
 import { bluetoothState } from './store.svelte';
 import { savedCubesState, type SavedCube } from './savedCubes.svelte';
-import { connectSmartCube, type SmartCubeConnection } from 'smartcube-web-bluetooth';
+import { connectSmartCube, getRegisteredProtocols, type SmartCubeConnection } from 'smartcube-web-bluetooth';
 
 let activeConnection: SmartCubeConnection | null = null;
 let activeSubscription: { unsubscribe(): void } | null = null;
@@ -13,6 +13,183 @@ function cleanupConnection() {
 	activeConnection = null;
 }
 
+/**
+ * Configure active event subscriptions, commands, and saved state for a connected cube.
+ */
+async function setupActiveConnection(
+	conn: SmartCubeConnection,
+	savedCube?: SavedCube,
+	bluetoothDeviceId?: string
+) {
+	cleanupConnection();
+	activeConnection = conn;
+
+	activeSubscription = conn.events$.subscribe({
+		next: (event: any) => {
+			if (event.type === 'MOVE') {
+				bluetoothState.pushMove(event.move);
+			} else if (event.type === 'FACELETS') {
+				bluetoothState.setFacelet(event.facelets);
+			} else if (event.type === 'BATTERY') {
+				bluetoothState.setBatteryLevel(event.batteryLevel);
+			} else if (event.type === 'GYRO') {
+				bluetoothState.setRawQuaternion(event.quaternion);
+			} else if (event.type === 'HARDWARE') {
+				bluetoothState.setGyroSupported(event.gyroSupported === true);
+				console.log('[F2LTrainer] Successfully connected to cube:', {
+					hardwareName: event.hardwareName,
+					softwareVersion: event.softwareVersion,
+					hardwareVersion: event.hardwareVersion,
+					productDate: event.productDate,
+					gyroSupported: event.gyroSupported
+				});
+			} else if (event.type === 'DISCONNECT') {
+				bluetoothState.setConnected(false);
+				cleanupConnection();
+			}
+		},
+		error: (err: any) => {
+			console.error('[F2LTrainer] Connection error:', err);
+			bluetoothState.setErrorMessage(err.toString());
+			bluetoothState.setConnected(false);
+			cleanupConnection();
+		}
+	});
+
+	bluetoothState.setConnected(true);
+	bluetoothState.setDeviceName(conn.deviceName);
+
+	if (conn.capabilities?.hardware) {
+		await conn.sendCommand({ type: 'REQUEST_HARDWARE' }).catch(console.warn);
+	}
+	if (conn.capabilities?.facelets) {
+		await conn.sendCommand({ type: 'REQUEST_FACELETS' }).catch(console.warn);
+	}
+	if (conn.capabilities?.battery) {
+		await conn.sendCommand({ type: 'REQUEST_BATTERY' }).catch(console.warn);
+	}
+
+	const mac = conn.deviceMAC || undefined;
+	const idToSave = mac || conn.deviceName;
+	bluetoothState.setDeviceId(idToSave);
+	bluetoothState.setDeviceMac(mac ?? null);
+
+	const isReconnectingSameCube = savedCube != null && idToSave === savedCube.id;
+	savedCubesState.addCube(
+		idToSave,
+		conn.deviceName,
+		isReconnectingSameCube ? savedCube.customName : undefined,
+		mac,
+		bluetoothDeviceId
+	);
+
+	console.log('[F2LTrainer] Successfully connected to cube:', conn.deviceName);
+}
+
+/**
+ * Connect to an already-permitted BluetoothDevice directly without opening the chooser pop-up.
+ */
+export async function connectPermittedDevice(
+	device: BluetoothDevice,
+	savedCube?: SavedCube
+): Promise<SmartCubeConnection> {
+	if (!device) throw new Error('No BluetoothDevice provided');
+	if (bluetoothState.isConnecting) throw new Error('Connection already in progress');
+	if (bluetoothState.isConnected) throw new Error('Already connected');
+
+	bluetoothState.setIsConnecting(true);
+	bluetoothState.setErrorMessage(null);
+	bluetoothState.setStatusMessage(`Reconnecting to ${device.name || 'cube'}…`);
+	console.log('[F2LTrainer] Connecting directly to permitted device:', device.name, device.id);
+
+	try {
+		if (!device.gatt) {
+			throw new Error('GATT unavailable on this device');
+		}
+
+		bluetoothState.setStatusMessage('Connecting to GATT…');
+		const gatt = device.gatt.connected ? device.gatt : await device.gatt.connect();
+
+		bluetoothState.setStatusMessage('Discovering services…');
+		const services = await gatt.getPrimaryServices();
+		const serviceUuids = new Set<string>();
+		for (const s of services) {
+			let u = s.uuid;
+			if (/^[0-9A-Fa-f]{4}$/.exec(u)) {
+				u = '0000' + u + '-0000-1000-8000-00805F9B34FB';
+			}
+			serviceUuids.add(u.toUpperCase());
+		}
+
+		const protocols = getRegisteredProtocols();
+		if (protocols.length === 0) {
+			throw new Error('No smartcube protocols registered');
+		}
+
+		const ranked = protocols.map((p) => ({
+			p,
+			score: p.gattAffinity(serviceUuids, device)
+		}));
+		const maxScore = ranked.reduce((m, r) => Math.max(m, r.score), -1);
+		const protocol = maxScore > 0
+			? (ranked.filter((r) => r.score === maxScore).find((r) => r.p.matchesDevice(device))?.p ??
+			   ranked.find((r) => r.score === maxScore)?.p)
+			: protocols.find((p) => p.matchesDevice(device));
+
+		if (!protocol) {
+			try {
+				device.gatt?.disconnect();
+			} catch {
+				/* ignore */
+			}
+			throw new Error("Selected device doesn't match any registered smartcube protocol");
+		}
+
+		const macAddressProvider = async (dev: any, isFallbackCall?: boolean) => {
+			const existing = savedCubesState.cubes.find((c) =>
+				(dev.id && (c.bluetoothDeviceId === dev.id || c.id === dev.id)) ||
+				(dev.name && (c.deviceName === dev.name || c.customName === dev.name))
+			);
+			if (existing?.macAddress) {
+				return existing.macAddress;
+			}
+			if (!isFallbackCall) {
+				return null;
+			}
+			return new Promise<string | null>((resolve) => {
+				bluetoothState.requestMacAddress(!!isFallbackCall, null, null, dev.name || null, (mac) => {
+					resolve(mac || null);
+				});
+			});
+		};
+
+		bluetoothState.setStatusMessage('Attaching protocol driver…');
+		const context = {
+			serviceUuids,
+			enableAddressSearch: true,
+			onStatus: (msg: string) => {
+				bluetoothState.setStatusMessage(msg);
+			}
+		};
+
+		const conn = await protocol.connect(device, macAddressProvider, context);
+		await setupActiveConnection(conn, savedCube, device.id);
+		return conn;
+	} catch (e: any) {
+		console.error('[F2LTrainer] Permitted device connection failed:', e);
+		bluetoothState.setErrorMessage(e.toString());
+		throw e;
+	} finally {
+		bluetoothState.setIsConnecting(false);
+		bluetoothState.setStatusMessage(null);
+	}
+}
+
+// Expose on window for easy developer testing in browser console
+if (typeof window !== 'undefined') {
+	(window as any).__connectPermittedDevice = connectPermittedDevice;
+}
+
 export async function connectCube(savedCube?: SavedCube) {
 	if (bluetoothState.isConnecting) return;
 	if (bluetoothState.isConnected) return;
@@ -21,6 +198,8 @@ export async function connectCube(savedCube?: SavedCube) {
 	bluetoothState.setErrorMessage(null);
 	bluetoothState.setStatusMessage(null);
 	console.log('[F2LTrainer] Connecting to cube...', savedCube?.deviceName || 'new');
+
+	let capturedDevice: any = null;
 
 	try {
 		const conn = await connectSmartCube({
@@ -33,9 +212,10 @@ export async function connectCube(savedCube?: SavedCube) {
 				bluetoothState.setStatusMessage(msg);
 			},
 			macAddressProvider: async (device: any, isFallbackCall?: boolean) => {
+				capturedDevice = device;
 				const existing = savedCubesState.cubes.find((c) =>
-					c.id === device.id ||
-					(device.name && c.deviceName === device.name)
+					(device.id && (c.bluetoothDeviceId === device.id || c.id === device.id)) ||
+					(device.name && (c.deviceName === device.name || c.customName === device.name))
 				);
 				if (existing?.macAddress) {
 					return existing.macAddress;
@@ -56,76 +236,7 @@ export async function connectCube(savedCube?: SavedCube) {
 			}
 		});
 
-		// Clean up any previous connection before setting up the new one
-		cleanupConnection();
-		activeConnection = conn;
-
-		// Setup event subscription
-		activeSubscription = conn.events$.subscribe({
-			next: (event: any) => {
-				if (event.type === 'MOVE') {
-					bluetoothState.pushMove(event.move);
-				} else if (event.type === 'FACELETS') {
-					bluetoothState.setFacelet(event.facelets);
-				} else if (event.type === 'BATTERY') {
-					bluetoothState.setBatteryLevel(event.batteryLevel);
-				} else if (event.type === 'GYRO') {
-					bluetoothState.setRawQuaternion(event.quaternion);
-				} else if (event.type === 'HARDWARE') {
-					bluetoothState.setGyroSupported(event.gyroSupported === true);
-					console.log('[F2LTrainer] Successfully connected to cube:', {
-						hardwareName: event.hardwareName,
-						softwareVersion: event.softwareVersion,
-						hardwareVersion: event.hardwareVersion,
-						productDate: event.productDate,
-						gyroSupported: event.gyroSupported
-					});
-				} else if (event.type === 'DISCONNECT') {
-					bluetoothState.setConnected(false);
-					cleanupConnection();
-				}
-			},
-			error: (err: any) => {
-				console.error('[F2LTrainer] Connection error:', err);
-				bluetoothState.setErrorMessage(err.toString());
-				bluetoothState.setConnected(false);
-				cleanupConnection();
-			}
-		});
-
-		bluetoothState.setConnected(true);
-		bluetoothState.setDeviceName(conn.deviceName);
-
-		if (conn.capabilities?.hardware) {
-			await conn.sendCommand({ type: 'REQUEST_HARDWARE' }).catch(console.warn);
-		}
-		if (conn.capabilities?.facelets) {
-			await conn.sendCommand({ type: 'REQUEST_FACELETS' }).catch(console.warn);
-		}
-		if (conn.capabilities?.battery) {
-			await conn.sendCommand({ type: 'REQUEST_BATTERY' }).catch(console.warn);
-		}
-
-		// deviceMAC is '' (empty string) for cubes that don't use MAC-based encryption
-		// (Giiker, GoCube, MoYu-MHC). In that case, fall back to deviceName as the ID.
-		// Note: deviceName may not be unique across multiple physical cubes of the same brand.
-		const mac = conn.deviceMAC || undefined;
-		const idToSave = mac || conn.deviceName;
-		bluetoothState.setDeviceId(idToSave);
-		bluetoothState.setDeviceMac(mac ?? null);
-
-		// Auto-save or update the cube entry
-		// Only carry over the saved cube's custom name if the connected cube
-		// actually matches — the user may have picked a different device in the BLE picker
-		const isReconnectingSameCube = savedCube != null && idToSave === savedCube.id;
-		savedCubesState.addCube(
-			idToSave,
-			conn.deviceName,
-			isReconnectingSameCube ? savedCube.customName : undefined,
-			mac
-		);
-
-		console.log('[F2LTrainer] Successfully connected to cube:', conn.deviceName);
+		await setupActiveConnection(conn, savedCube, capturedDevice?.id);
 	} catch (e: any) {
 		console.error('[F2LTrainer] Connection failed:', e);
 		if (e.name !== 'NotFoundError' && e.message !== 'User cancelled the requestDevice() chooser.') {

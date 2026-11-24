@@ -11,6 +11,7 @@ export interface SavedCube {
 	deviceName?: string; // Original device name from Bluetooth
 	customName: string; // User-provided name
 	macAddress?: string; // MAC address if available
+	bluetoothDeviceId?: string; // Web Bluetooth device.id (local to this browser)
 	dateAdded: number; // Timestamp when added
 	lastConnected: number; // Timestamp of last connection
 	lastModified: number; // For sync conflict resolution
@@ -48,7 +49,7 @@ export const savedCubesState = {
 		return cubes.filter((c) => !c.deletedAt);
 	},
 
-	addCube(id: string, deviceName: string, customName?: string, macAddress?: string) {
+	addCube(id: string, deviceName: string, customName?: string, macAddress?: string, bluetoothDeviceId?: string) {
 		const now = Date.now();
 		const normalizedMac = macAddress?.toLowerCase();
 
@@ -58,6 +59,10 @@ export const savedCubesState = {
 		for (let i = 0; i < cubes.length; i++) {
 			const c = cubes[i];
 
+			if (bluetoothDeviceId && c.bluetoothDeviceId === bluetoothDeviceId) {
+				matchingIndexes.push(i);
+				continue;
+			}
 			if (c.id === id) {
 				matchingIndexes.push(i);
 				continue;
@@ -85,6 +90,7 @@ export const savedCubesState = {
 				deviceName,
 				customName: customName || primaryCube.customName,
 				macAddress: normalizedMac || primaryCube.macAddress,
+				bluetoothDeviceId: bluetoothDeviceId || primaryCube.bluetoothDeviceId,
 				lastConnected: now,
 				lastModified: now,
 				deletedAt: undefined
@@ -121,6 +127,7 @@ export const savedCubesState = {
 				deviceName,
 				customName: customName || deviceName,
 				macAddress: normalizedMac,
+				bluetoothDeviceId,
 				dateAdded: now,
 				lastConnected: now,
 				lastModified: now
