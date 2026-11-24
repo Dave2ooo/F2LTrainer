@@ -14,6 +14,27 @@ function cleanupConnection() {
 }
 
 /**
+ * Timeout helper to avoid hanging on sleeping BLE devices.
+ */
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, errorMsg: string): Promise<T> {
+	return new Promise<T>((resolve, reject) => {
+		const timer = setTimeout(() => {
+			reject(new Error(errorMsg));
+		}, timeoutMs);
+		promise.then(
+			(res) => {
+				clearTimeout(timer);
+				resolve(res);
+			},
+			(err) => {
+				clearTimeout(timer);
+				reject(err);
+			}
+		);
+	});
+}
+
+/**
  * Configure active event subscriptions, commands, and saved state for a connected cube.
  */
 async function setupActiveConnection(
@@ -94,12 +115,12 @@ export async function connectPermittedDevice(
 	savedCube?: SavedCube
 ): Promise<SmartCubeConnection> {
 	if (!device) throw new Error('No BluetoothDevice provided');
-	if (bluetoothState.isConnecting) throw new Error('Connection already in progress');
 	if (bluetoothState.isConnected) throw new Error('Already connected');
 
+	const wasConnecting = bluetoothState.isConnecting;
 	bluetoothState.setIsConnecting(true);
 	bluetoothState.setErrorMessage(null);
-	bluetoothState.setStatusMessage(`Reconnecting to ${device.name || 'cube'}…`);
+	bluetoothState.setStatusMessage(`Reconnecting to ${savedCube?.customName || device.name || 'cube'}…`);
 	console.log('[F2LTrainer] Connecting directly to permitted device:', device.name, device.id);
 
 	try {
@@ -108,7 +129,12 @@ export async function connectPermittedDevice(
 		}
 
 		bluetoothState.setStatusMessage('Connecting to GATT…');
-		const gatt = device.gatt.connected ? device.gatt : await device.gatt.connect();
+		const gattConnectPromise = device.gatt.connected ? Promise.resolve(device.gatt) : device.gatt.connect();
+		const gatt = await withTimeout(
+			gattConnectPromise,
+			8000,
+			`Connection timed out. Turn a layer on ${savedCube?.customName || device.name || 'your cube'} to wake it up.`
+		);
 
 		bluetoothState.setStatusMessage('Discovering services…');
 		const services = await gatt.getPrimaryServices();
@@ -180,8 +206,10 @@ export async function connectPermittedDevice(
 		bluetoothState.setErrorMessage(e.toString());
 		throw e;
 	} finally {
-		bluetoothState.setIsConnecting(false);
-		bluetoothState.setStatusMessage(null);
+		if (!wasConnecting) {
+			bluetoothState.setIsConnecting(false);
+			bluetoothState.setStatusMessage(null);
+		}
 	}
 }
 
@@ -199,9 +227,48 @@ export async function connectCube(savedCube?: SavedCube) {
 	bluetoothState.setStatusMessage(null);
 	console.log('[F2LTrainer] Connecting to cube...', savedCube?.deviceName || 'new');
 
-	let capturedDevice: any = null;
-
 	try {
+		// Step 2: Attempt silent reconnect first if savedCube is provided and getDevices() is supported
+		if (
+			savedCube &&
+			typeof navigator !== 'undefined' &&
+			'bluetooth' in navigator &&
+			typeof navigator.bluetooth.getDevices === 'function'
+		) {
+			try {
+				bluetoothState.setStatusMessage(`Looking for ${savedCube.customName || savedCube.deviceName}…`);
+				const permittedDevices = await navigator.bluetooth.getDevices();
+				const matchedDevice = permittedDevices.find(
+					(d) =>
+						(savedCube.bluetoothDeviceId && d.id === savedCube.bluetoothDeviceId) ||
+						(savedCube.id && d.id === savedCube.id) ||
+						(savedCube.deviceName && d.name === savedCube.deviceName) ||
+						(savedCube.customName && d.name === savedCube.customName)
+				);
+
+				if (matchedDevice) {
+					console.log('[F2LTrainer] Found permitted device for saved cube:', matchedDevice.name, matchedDevice.id);
+					try {
+						await connectPermittedDevice(matchedDevice, savedCube);
+						return; // Successfully connected silently!
+					} catch (silentErr: any) {
+						console.warn('[F2LTrainer] Silent reconnect to permitted device failed:', silentErr);
+						bluetoothState.setErrorMessage(
+							`Could not reach ${savedCube.customName || savedCube.deviceName || 'cube'}. Turn a layer to wake it up.`
+						);
+						return; // Do not fall through to requestDevice (user gesture will have expired)
+					}
+				} else {
+					console.log('[F2LTrainer] Saved cube not found in permitted devices, falling back to picker');
+				}
+			} catch (permErr) {
+				console.warn('[F2LTrainer] getDevices() check failed, falling back to picker:', permErr);
+			}
+		}
+
+		// Standard fallback or new cube pairing (calls requestDevice synchronously within user gesture)
+		let capturedDevice: any = null;
+
 		const conn = await connectSmartCube({
 			// For migrated cubes that don't yet have deviceName stored,
 			// fall back to customName (which defaults to the original device name)
