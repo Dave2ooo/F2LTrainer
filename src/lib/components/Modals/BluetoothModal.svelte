@@ -3,7 +3,7 @@
 	import { Button, Spinner, Input, Toggle } from 'flowbite-svelte';
 	import Modal from '../Modal.svelte';
 	import RemoveCubeModal from './RemoveCubeModal.svelte';
-	import { Bluetooth, Plus, Trash2, Pencil, Check, X } from '@lucide/svelte';
+	import { Bluetooth, Plus, Trash2, Pencil, Check, X, Info, Copy } from '@lucide/svelte';
 	import FeedbackModal from './FeedbackModal.svelte';
 	import { bluetoothState } from '$lib/bluetooth/store.svelte';
 	import { savedCubesState } from '$lib/bluetooth/savedCubes.svelte';
@@ -16,13 +16,80 @@
 		disconnectCube,
 		startAutoConnectWatcher,
 		stopAutoConnectWatcher,
-		setUserManualDisconnect
+		setUserManualDisconnect,
+		isPersistentBluetoothSupported,
+		getPermittedBluetoothDevices
 	} from '$lib/bluetooth';
 
 	let { open = $bindable(false) } = $props();
 
 	let twistyPlayerComponent = $state<TwistyPlayer | null>(null);
 	let enableModalGyro = $state(false);
+
+	let showFlagTip = $state(false);
+	let isTipDismissed = $state(
+		typeof localStorage !== 'undefined'
+			? localStorage.getItem('f2l_dismissed_bt_flag_tip') === 'true'
+			: false
+	);
+	let copiedFlag = $state<'chrome' | 'edge' | null>(null);
+
+	const CHROME_FLAG_URL = 'chrome://flags/#enable-web-bluetooth-new-permissions-backend';
+	const EDGE_FLAG_URL = 'edge://flags/#enable-experimental-web-platform-features';
+	const DISMISSED_TIP_KEY = 'f2l_dismissed_bt_flag_tip';
+
+	async function checkFlagPersistenceTip() {
+		if (typeof window === 'undefined') return;
+
+		// Only relevant if the user has saved cubes
+		if (savedCubesState.cubes.length === 0) {
+			showFlagTip = false;
+			return;
+		}
+
+		// Check if getDevices is missing
+		if (!isPersistentBluetoothSupported()) {
+			showFlagTip = !isTipDismissed;
+			return;
+		}
+
+		try {
+			const devices = await getPermittedBluetoothDevices();
+			// If getDevices returns empty even though cubes are saved, permissions were not persisted
+			const needsFlag = devices.length === 0;
+			showFlagTip = needsFlag && !isTipDismissed;
+		} catch {
+			showFlagTip = false;
+		}
+	}
+
+	function dismissFlagTip() {
+		showFlagTip = false;
+		isTipDismissed = true;
+		if (typeof localStorage !== 'undefined') {
+			localStorage.setItem(DISMISSED_TIP_KEY, 'true');
+		}
+	}
+
+	function openFlagTip() {
+		showFlagTip = true;
+		isTipDismissed = false;
+		if (typeof localStorage !== 'undefined') {
+			localStorage.removeItem(DISMISSED_TIP_KEY);
+		}
+	}
+
+	async function copyFlagUrl(url: string, key: 'chrome' | 'edge') {
+		try {
+			await navigator.clipboard.writeText(url);
+			copiedFlag = key;
+			setTimeout(() => {
+				copiedFlag = null;
+			}, 2000);
+		} catch {
+			// fallback
+		}
+	}
 
 	let editingCubeId = $state<string | null>(null);
 	let editingCubeName = $state('');
@@ -53,6 +120,7 @@
 	// Subscribe when modal opens, unsubscribe when it closes
 	$effect(() => {
 		if (open) {
+			checkFlagPersistenceTip();
 			bluetoothState.subscribeToMoves(SUBSCRIBER_ID, handleMove, SUBSCRIBER_PRIORITY);
 			return () => {
 				bluetoothState.unsubscribeFromMoves(SUBSCRIBER_ID);
@@ -323,25 +391,122 @@
 			</div>
 		{/if}
 
-		<!-- Auto-connect toggle -->
+		<!-- Auto-connect section with integrated setup tip -->
 		{#if savedCubesState.cubes.length > 0}
 			<div
-				class="flex items-center justify-between rounded-lg border border-gray-200 bg-gray-50 p-3 dark:border-gray-700 dark:bg-gray-800"
+				class="flex flex-col gap-3 rounded-lg border border-gray-200 bg-gray-50 p-3 dark:border-gray-700 dark:bg-gray-800"
 			>
-				<div class="flex flex-col text-left">
-					<span class="text-sm font-semibold text-gray-900 dark:text-white"
-						>Auto-connect to nearby cubes</span
-					>
-					<span class="text-xs text-gray-500 dark:text-gray-400">
-						Connects automatically when you turn a saved cube
-					</span>
+				<!-- Top row: Toggle & Label -->
+				<div class="flex items-center justify-between gap-2">
+					<div class="flex flex-col text-left">
+						<span class="text-sm font-semibold text-gray-900 dark:text-white"
+							>Auto-connect to nearby cubes</span
+						>
+						<span class="text-xs text-gray-500 dark:text-gray-400">
+							Connects automatically when you turn a saved cube
+						</span>
+					</div>
+					<Toggle
+						checked={bluetoothState.autoConnectEnabled}
+						onchange={(e) => onToggleAutoConnect((e.target as HTMLInputElement).checked)}
+						color="blue"
+						class="shrink-0"
+					/>
 				</div>
-				<Toggle
-					checked={bluetoothState.autoConnectEnabled}
-					onchange={(e) => onToggleAutoConnect((e.target as HTMLInputElement).checked)}
-					color="blue"
-					class="shrink-0"
-				/>
+
+				<!-- Inside: Expanded tip or collapsed link -->
+				{#if showFlagTip}
+					<div
+						class="relative rounded-lg border border-blue-200 bg-blue-100/60 p-3 text-xs text-blue-900 dark:border-blue-800/80 dark:bg-blue-950/70 dark:text-blue-200"
+					>
+						<button
+							type="button"
+							class="absolute top-2 right-2 cursor-pointer text-blue-500 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-200"
+							onclick={dismissFlagTip}
+							aria-label="Minimize tip"
+							title="Minimize"
+						>
+							<X class="size-4" />
+						</button>
+						<div class="flex items-start gap-2 pr-5">
+							<Info class="mt-0.5 size-4 shrink-0 text-blue-600 dark:text-blue-400" />
+							<div class="flex flex-col gap-2 text-left">
+								<p class="font-semibold text-blue-950 dark:text-blue-100">
+									Enable One-Click Reconnect (No Pop-ups)
+								</p>
+								<p class="leading-relaxed text-blue-900/90 dark:text-blue-200/90">
+									By default, desktop browsers ask for permission on each visit. To enable persistent reconnection:
+								</p>
+
+								<!-- Google Chrome instructions -->
+								<div class="flex flex-col gap-1 rounded bg-white/60 p-2 dark:bg-blue-900/40">
+									<span class="font-semibold text-blue-950 dark:text-blue-100">Google Chrome</span>
+									<div class="flex flex-wrap items-center gap-1.5">
+										<code
+											class="rounded bg-blue-50 px-1.5 py-0.5 font-mono text-[11px] text-blue-900 select-all dark:bg-black/40 dark:text-blue-200"
+										>
+											{CHROME_FLAG_URL}
+										</code>
+										<Button
+											size="xs"
+											color="blue"
+											class="px-2 py-0.5 text-[11px] shrink-0"
+											onclick={() => copyFlagUrl(CHROME_FLAG_URL, 'chrome')}
+										>
+											{#if copiedFlag === 'chrome'}
+												<Check class="mr-1 size-3" /> Copied!
+											{:else}
+												<Copy class="mr-1 size-3" /> Copy
+											{/if}
+										</Button>
+									</div>
+									<span class="text-[10px] text-blue-700 dark:text-blue-300"
+										>Set to <strong>Enabled</strong> and relaunch.</span
+									>
+								</div>
+
+								<!-- Microsoft Edge instructions -->
+								<div class="flex flex-col gap-1 rounded bg-white/60 p-2 dark:bg-blue-900/40">
+									<span class="font-semibold text-blue-950 dark:text-blue-100">Microsoft Edge</span>
+									<div class="flex flex-wrap items-center gap-1.5">
+										<code
+											class="rounded bg-blue-50 px-1.5 py-0.5 font-mono text-[11px] text-blue-900 select-all dark:bg-black/40 dark:text-blue-200"
+										>
+											{EDGE_FLAG_URL}
+										</code>
+										<Button
+											size="xs"
+											color="blue"
+											class="px-2 py-0.5 text-[11px] shrink-0"
+											onclick={() => copyFlagUrl(EDGE_FLAG_URL, 'edge')}
+										>
+											{#if copiedFlag === 'edge'}
+												<Check class="mr-1 size-3" /> Copied!
+											{:else}
+												<Copy class="mr-1 size-3" /> Copy
+											{/if}
+										</Button>
+									</div>
+									<span class="text-[10px] text-blue-700 dark:text-blue-300"
+										>Set to <strong>Enabled</strong> and relaunch.</span
+									>
+								</div>
+							</div>
+						</div>
+					</div>
+				{:else}
+					<!-- Collapsed permanent link inside the container -->
+					<div class="border-t border-gray-200/80 pt-2 text-left dark:border-gray-700/80">
+						<button
+							type="button"
+							class="inline-flex cursor-pointer items-center gap-1.5 text-xs text-blue-600 hover:underline dark:text-blue-400"
+							onclick={openFlagTip}
+						>
+							<Info class="size-3.5" />
+							<span>How to enable one-click reconnect (Chrome & Edge)</span>
+						</button>
+					</div>
+				{/if}
 			</div>
 		{/if}
 
