@@ -50,53 +50,57 @@ export async function startAutoConnectWatcher(): Promise<void> {
 		currentAbortController = abortController;
 		bluetoothState.setIsWatchingAdvertisements(true);
 
-		for (const device of candidateDevices) {
-			if (typeof device.watchAdvertisements !== 'function') {
-				continue;
-			}
-
-			const onAdvertisement = async () => {
-				console.log('[F2LTrainer AutoConnect] Advertisement detected from:', device.name, device.id);
-				stopAutoConnectWatcher();
-
-				if (bluetoothState.isConnected || bluetoothState.isConnecting || isUserManualDisconnect) {
+		// Watch all candidate devices in parallel so one unresponsive device cannot block the others
+		await Promise.allSettled(
+			candidateDevices.map(async (device) => {
+				if (typeof device.watchAdvertisements !== 'function') {
+					console.log('[F2LTrainer AutoConnect] watchAdvertisements not supported on:', device.name);
 					return;
 				}
 
-				const matchedSaved = savedCubesState.cubes.find(
-					(c) =>
-						(c.bluetoothDeviceId && device.id === c.bluetoothDeviceId) ||
-						(c.id && device.id === c.id) ||
-						(c.deviceName && device.name === c.deviceName) ||
-						(c.customName && device.name === c.customName)
-				);
+				const onAdvertisement = async () => {
+					console.log('[F2LTrainer AutoConnect] Advertisement detected from:', device.name, device.id);
+					stopAutoConnectWatcher();
+
+					if (bluetoothState.isConnected || bluetoothState.isConnecting || isUserManualDisconnect) {
+						return;
+					}
+
+					const matchedSaved = savedCubesState.cubes.find(
+						(c) =>
+							(c.bluetoothDeviceId && device.id === c.bluetoothDeviceId) ||
+							(c.id && device.id === c.id) ||
+							(c.deviceName && device.name === c.deviceName) ||
+							(c.customName && device.name === c.customName)
+					);
+
+					try {
+						console.log('[F2LTrainer AutoConnect] Auto-connecting to:', device.name);
+						await connectPermittedDevice(device, matchedSaved);
+					} catch (err) {
+						console.warn('[F2LTrainer AutoConnect] Failed to connect on advertisement:', err);
+						// Resume watching after a cooldown if not connected
+						setTimeout(() => {
+							if (!bluetoothState.isConnected && !bluetoothState.isConnecting && !isUserManualDisconnect) {
+								startAutoConnectWatcher();
+							}
+						}, 4000);
+					}
+				};
+
+				device.addEventListener('advertisementreceived', onAdvertisement as EventListener, {
+					once: true,
+					signal: abortController.signal
+				});
 
 				try {
-					console.log('[F2LTrainer AutoConnect] Auto-connecting to:', device.name);
-					await connectPermittedDevice(device, matchedSaved);
-				} catch (err) {
-					console.warn('[F2LTrainer AutoConnect] Failed to connect on advertisement:', err);
-					// Resume watching after a cooldown if not connected
-					setTimeout(() => {
-						if (!bluetoothState.isConnected && !bluetoothState.isConnecting && !isUserManualDisconnect) {
-							startAutoConnectWatcher();
-						}
-					}, 4000);
+					await device.watchAdvertisements({ signal: abortController.signal });
+					console.log('[F2LTrainer AutoConnect] Watching advertisements for:', device.name);
+				} catch (watchErr) {
+					console.warn('[F2LTrainer AutoConnect] watchAdvertisements error for:', device.name, watchErr);
 				}
-			};
-
-			device.addEventListener('advertisementreceived', onAdvertisement as EventListener, {
-				once: true,
-				signal: abortController.signal
-			});
-
-			try {
-				await device.watchAdvertisements({ signal: abortController.signal });
-				console.log('[F2LTrainer AutoConnect] Watching advertisements for:', device.name);
-			} catch (watchErr) {
-				console.warn('[F2LTrainer AutoConnect] watchAdvertisements error for:', device.name, watchErr);
-			}
-		}
+			})
+		);
 	} catch (e) {
 		console.warn('[F2LTrainer AutoConnect] Error in startAutoConnectWatcher:', e);
 		stopAutoConnectWatcher();

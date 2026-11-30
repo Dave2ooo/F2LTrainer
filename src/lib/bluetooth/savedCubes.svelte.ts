@@ -4,6 +4,7 @@
  */
 
 import { savedCubesSyncService } from '$lib/services/savedCubesSyncService';
+import { startAutoConnectWatcher } from './autoConnect.svelte';
 
 export interface SavedCube {
 	uuid: string; // Globally unique ID for sync (crypto.randomUUID())
@@ -201,6 +202,7 @@ export const savedCubesState = {
 			const activeCubes = await savedCubesSyncService.syncOnLogin(cubes);
 			cubes = activeCubes;
 			saveCubesToStorage(cubes);
+			startAutoConnectWatcher();
 		} catch (error) {
 			console.error('Failed to handle login sync for saved cubes:', error);
 		}
@@ -211,10 +213,11 @@ export const savedCubesState = {
 	 */
 	async handlePageLoadSync(): Promise<void> {
 		try {
-			const remoteCubes = await savedCubesSyncService.pullFromConvex();
+			const remoteCubes = await savedCubesSyncService.pullFromConvex(cubes);
 			if (remoteCubes.length > 0) {
 				cubes = remoteCubes;
 				saveCubesToStorage(cubes);
+				startAutoConnectWatcher();
 			}
 		} catch (error) {
 			console.error('Failed to handle page load sync for saved cubes:', error);

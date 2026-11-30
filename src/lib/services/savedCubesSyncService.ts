@@ -117,23 +117,51 @@ class SavedCubesSyncService {
 				includeDeleted: true
 			});
 
-			// 3. Merge/Convert
+			// 3. Merge/Convert - preserve browser-local fields (bluetoothDeviceId, deviceName, original id)
+			// Respect last-write-wins: if local data is newer, keep local name/attributes
 			const mergedCubes: SavedCube[] = serverCubes
-				.map((s) => ({
-					uuid: s.uuid,
-					id: s.uuid, // Use uuid as local ID since we don't have the original bluetooth ID
-					customName: s.name,
-					macAddress: s.macAddress,
-					dateAdded: s.dateAdded,
-					lastConnected: s.lastConnected,
-					lastModified: s.lastModified
-					// We don't put deletedAt in SavedCube interface, we filter them out.
-				}))
+				.map((s) => {
+					const local = localCubes.find(
+						(l) =>
+							l.uuid === s.uuid ||
+							(s.macAddress && l.macAddress && l.macAddress.toLowerCase() === s.macAddress.toLowerCase()) ||
+							(s.name && (l.customName === s.name || l.deviceName === s.name))
+					);
+					const localIsNewer = !!local && (local.lastModified || 0) > s.lastModified;
+					return {
+						uuid: s.uuid,
+						id: local?.id || s.uuid,
+						deviceName: local?.deviceName,
+						bluetoothDeviceId: local?.bluetoothDeviceId,
+						customName: localIsNewer && local?.customName ? local.customName : s.name,
+						macAddress: (localIsNewer && local?.macAddress ? local.macAddress : s.macAddress) || local?.macAddress,
+						dateAdded: Math.min(s.dateAdded, local?.dateAdded || s.dateAdded),
+						lastConnected: Math.max(s.lastConnected, local?.lastConnected || 0),
+						lastModified: Math.max(s.lastModified, local?.lastModified || 0)
+					};
+				})
 				.filter((c) => {
 					// Check if the server record is deleted
 					const serverRecord = serverCubes.find((s) => s.uuid === c.uuid);
-					return !serverRecord?.deletedAt;
+					const local = localCubes.find((l) => l.uuid === c.uuid);
+					const localIsNewer = !!local && (local.lastModified || 0) > (serverRecord?.lastModified || 0);
+					if (serverRecord?.deletedAt) {
+						// Only treat as deleted if local doesn't have a newer undeleted version
+						return localIsNewer && !local?.deletedAt;
+					}
+					return true;
 				});
+
+			for (const local of localCubes) {
+				const exists = mergedCubes.some(
+					(m) =>
+						m.uuid === local.uuid ||
+						(local.macAddress && m.macAddress && m.macAddress.toLowerCase() === local.macAddress.toLowerCase())
+				);
+				if (!exists && !local.deletedAt) {
+					mergedCubes.push(local);
+				}
+			}
 
 			console.log(`[SavedCubesSyncService] Synced ${mergedCubes.length} cubes from Convex`);
 			return mergedCubes;
@@ -146,7 +174,7 @@ class SavedCubesSyncService {
 	/**
 	 * Pull cubes from Convex (page load sync).
 	 */
-	async pullFromConvex(): Promise<SavedCube[]> {
+	async pullFromConvex(localCubes: SavedCube[] = []): Promise<SavedCube[]> {
 		if (!this._isAuthenticated || !this.client) {
 			return [];
 		}
@@ -156,15 +184,37 @@ class SavedCubesSyncService {
 				includeDeleted: false
 			});
 
-			const cubes: SavedCube[] = serverCubes.map((s) => ({
-				uuid: s.uuid,
-				id: s.uuid, // Fallback ID
-				customName: s.name,
-				macAddress: s.macAddress,
-				dateAdded: s.dateAdded,
-				lastConnected: s.lastConnected,
-				lastModified: s.lastModified
-			}));
+			const cubes: SavedCube[] = serverCubes.map((s) => {
+				const local = localCubes.find(
+					(l) =>
+						l.uuid === s.uuid ||
+						(s.macAddress && l.macAddress && l.macAddress.toLowerCase() === s.macAddress.toLowerCase()) ||
+						(s.name && (l.customName === s.name || l.deviceName === s.name))
+				);
+				const localIsNewer = !!local && (local.lastModified || 0) > s.lastModified;
+				return {
+					uuid: s.uuid,
+					id: local?.id || s.uuid,
+					deviceName: local?.deviceName,
+					bluetoothDeviceId: local?.bluetoothDeviceId,
+					customName: localIsNewer && local?.customName ? local.customName : s.name,
+					macAddress: (localIsNewer && local?.macAddress ? local.macAddress : s.macAddress) || local?.macAddress,
+					dateAdded: Math.min(s.dateAdded, local?.dateAdded || s.dateAdded),
+					lastConnected: Math.max(s.lastConnected, local?.lastConnected || 0),
+					lastModified: Math.max(s.lastModified, local?.lastModified || 0)
+				};
+			});
+
+			for (const local of localCubes) {
+				const exists = cubes.some(
+					(m) =>
+						m.uuid === local.uuid ||
+						(local.macAddress && m.macAddress && m.macAddress.toLowerCase() === local.macAddress.toLowerCase())
+				);
+				if (!exists && !local.deletedAt) {
+					cubes.push(local);
+				}
+			}
 
 			console.log(`[SavedCubesSyncService] Pulled ${cubes.length} cubes from Convex`);
 			return cubes;

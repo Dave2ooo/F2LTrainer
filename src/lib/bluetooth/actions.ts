@@ -319,7 +319,24 @@ export async function connectCube(savedCube?: SavedCube) {
 			}
 		});
 
-		await setupActiveConnection(conn, savedCube, capturedDevice?.id);
+		// Resolve the browser's BluetoothDevice.id even if macAddressProvider wasn't called (e.g. QiYi)
+		let resolvedBluetoothDeviceId = capturedDevice?.id;
+		if (!resolvedBluetoothDeviceId && typeof navigator !== 'undefined' && 'bluetooth' in navigator) {
+			try {
+				const permitted = await navigator.bluetooth.getDevices?.();
+				const matching = permitted?.find(
+					(d) =>
+						(conn.deviceName && d.name === conn.deviceName) ||
+						(savedCube?.deviceName && d.name === savedCube.deviceName) ||
+						(savedCube?.customName && d.name === savedCube.customName)
+				);
+				resolvedBluetoothDeviceId = matching?.id;
+			} catch {
+				// ignore
+			}
+		}
+
+		await setupActiveConnection(conn, savedCube, resolvedBluetoothDeviceId);
 	} catch (e: any) {
 		console.error('[F2LTrainer] Connection failed:', e);
 		if (e.name !== 'NotFoundError' && e.message !== 'User cancelled the requestDevice() chooser.') {
