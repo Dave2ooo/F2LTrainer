@@ -10,6 +10,9 @@ import { connectPermittedDevice } from './actions';
 
 let currentAbortController: AbortController | null = null;
 let isUserManualDisconnect = false;
+// Incremented every time startAutoConnectWatcher or stopAutoConnectWatcher is called;
+// lets the async body detect if a newer invocation or stop has taken over after await getDevices().
+let watcherGeneration = 0;
 
 export function setUserManualDisconnect(val: boolean) {
 	isUserManualDisconnect = val;
@@ -21,17 +24,40 @@ export function getUserManualDisconnect(): boolean {
 
 export async function startAutoConnectWatcher(): Promise<void> {
 	if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
-	if (!('bluetooth' in navigator) || typeof navigator.bluetooth.getDevices !== 'function') return;
-	if (!bluetoothState.autoConnectEnabled) return;
+	if (!('bluetooth' in navigator) || typeof navigator.bluetooth.getDevices !== 'function') {
+		console.log('[F2LTrainer AutoConnect] Skipping: navigator.bluetooth.getDevices() is not available');
+		return;
+	}
+	if (!bluetoothState.autoConnectEnabled) {
+		console.log('[F2LTrainer AutoConnect] Skipping: auto-connect is disabled');
+		return;
+	}
 	if (bluetoothState.isConnected || bluetoothState.isConnecting) return;
-	if (isUserManualDisconnect) return;
-	if (savedCubesState.cubes.length === 0) return;
+	if (isUserManualDisconnect) {
+		console.log('[F2LTrainer AutoConnect] Skipping: user manually disconnected');
+		return;
+	}
+	if (savedCubesState.cubes.length === 0) {
+		console.log('[F2LTrainer AutoConnect] Skipping: no saved cubes');
+		return;
+	}
 
+	// Cancel any active watcher or in-flight getDevices() call, then claim a new generation
 	stopAutoConnectWatcher();
+	const myGeneration = ++watcherGeneration;
 
 	try {
 		const permittedDevices = await navigator.bluetooth.getDevices();
-		if (permittedDevices.length === 0) return;
+
+		// A newer invocation or stopAutoConnectWatcher() took over — bail.
+		if (watcherGeneration !== myGeneration) return;
+
+		if (permittedDevices.length === 0) {
+			console.log(
+				'[F2LTrainer AutoConnect] Skipping: navigator.bluetooth.getDevices() returned 0 permitted devices'
+			);
+			return;
+		}
 
 		// Filter to devices that match our saved cubes
 		const candidateDevices = permittedDevices.filter((d) =>
@@ -44,7 +70,21 @@ export async function startAutoConnectWatcher(): Promise<void> {
 			)
 		);
 
-		if (candidateDevices.length === 0) return;
+		if (candidateDevices.length === 0) {
+			console.log(
+				'[F2LTrainer AutoConnect] Skipping: no permitted devices matched saved cubes',
+				{
+					permitted: permittedDevices.map((d) => ({ id: d.id, name: d.name })),
+					saved: savedCubesState.cubes.map((c) => ({
+						id: c.id,
+						bluetoothDeviceId: c.bluetoothDeviceId,
+						deviceName: c.deviceName,
+						customName: c.customName
+					}))
+				}
+			);
+			return;
+		}
 
 		const abortController = new AbortController();
 		currentAbortController = abortController;
@@ -59,12 +99,18 @@ export async function startAutoConnectWatcher(): Promise<void> {
 				}
 
 				const onAdvertisement = async () => {
-					console.log('[F2LTrainer AutoConnect] Advertisement detected from:', device.name, device.id);
-					stopAutoConnectWatcher();
-
+					// Guard BEFORE stopping the watcher so we don't consume this device's event slot
+					// while another cube is already connecting. With once:false the listener stays alive
+					// and will fire again on the next advertisement if we return early here.
 					if (bluetoothState.isConnected || bluetoothState.isConnecting || isUserManualDisconnect) {
+						console.log('[F2LTrainer AutoConnect] Advertisement from', device.name, 'ignored (busy/manual)');
 						return;
 					}
+
+					console.log('[F2LTrainer AutoConnect] Advertisement detected from:', device.name, device.id);
+
+					// Stop all other device watchers before initiating connection
+					stopAutoConnectWatcher();
 
 					const matchedSaved = savedCubesState.cubes.find(
 						(c) =>
@@ -77,8 +123,18 @@ export async function startAutoConnectWatcher(): Promise<void> {
 					try {
 						console.log('[F2LTrainer AutoConnect] Auto-connecting to:', device.name);
 						await connectPermittedDevice(device, matchedSaved);
-					} catch (err) {
+					} catch (err: any) {
 						console.warn('[F2LTrainer AutoConnect] Failed to connect on advertisement:', err);
+						const isNetworkError =
+							err?.name === 'NetworkError' || err?.message?.includes('Connection Error');
+						if (isNetworkError) {
+							// OS Bluetooth stack failed (e.g. after long idle). Don't loop — stop watching
+							// and let the user reconnect manually via the button (which will open the picker).
+							console.warn('[F2LTrainer AutoConnect] NetworkError – stopping watcher. Use the Connect button to reconnect.');
+							bluetoothState.setErrorMessage('Auto-connect failed. Click Connect to reconnect manually.');
+							bluetoothState.setIsWatchingAdvertisements(false);
+							return;
+						}
 						// Resume watching after a cooldown if not connected
 						setTimeout(() => {
 							if (!bluetoothState.isConnected && !bluetoothState.isConnecting && !isUserManualDisconnect) {
@@ -88,8 +144,10 @@ export async function startAutoConnectWatcher(): Promise<void> {
 					}
 				};
 
+				// Use once:false — the guard at the top of the handler prevents acting on events
+				// when already connecting. The AbortController signal cleans up all listeners
+				// when stopAutoConnectWatcher() is called.
 				device.addEventListener('advertisementreceived', onAdvertisement as EventListener, {
-					once: true,
 					signal: abortController.signal
 				});
 
@@ -108,6 +166,7 @@ export async function startAutoConnectWatcher(): Promise<void> {
 }
 
 export function stopAutoConnectWatcher(): void {
+	watcherGeneration++;
 	if (currentAbortController) {
 		currentAbortController.abort();
 		currentAbortController = null;

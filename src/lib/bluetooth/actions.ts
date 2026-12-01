@@ -10,6 +10,9 @@ import {
 
 let activeConnection: SmartCubeConnection | null = null;
 let activeSubscription: { unsubscribe(): void } | null = null;
+// Tracks a recent silent-reconnect failure so a second Connect click skips
+// silent reconnect and opens the browser picker immediately within the user gesture.
+let lastSilentFailure: { id: string; at: number } | null = null;
 
 function cleanupConnection() {
 	if (activeSubscription) {
@@ -22,9 +25,19 @@ function cleanupConnection() {
 /**
  * Timeout helper to avoid hanging on sleeping BLE devices.
  */
-function withTimeout<T>(promise: Promise<T>, timeoutMs: number, errorMsg: string): Promise<T> {
+function withTimeout<T>(
+	promise: Promise<T>,
+	timeoutMs: number,
+	errorMsg: string,
+	onTimeout?: () => void
+): Promise<T> {
 	return new Promise<T>((resolve, reject) => {
 		const timer = setTimeout(() => {
+			try {
+				onTimeout?.();
+			} catch {
+				/* ignore */
+			}
 			reject(new Error(errorMsg));
 		}, timeoutMs);
 		promise.then(
@@ -142,15 +155,43 @@ export async function connectPermittedDevice(
 		}
 
 		bluetoothState.setStatusMessage('Connecting to GATT…');
-		const gattConnectPromise = device.gatt.connected ? Promise.resolve(device.gatt) : device.gatt.connect();
-		const gatt = await withTimeout(
-			gattConnectPromise,
-			8000,
-			`Connection timed out. Turn a layer on ${savedCube?.customName || device.name || 'your cube'} to wake it up.`
-		);
+		const connectGatt = () =>
+			withTimeout(
+				device.gatt!.connect(),
+				8000,
+				`Connection timed out. Turn a layer on ${savedCube?.customName || device.name || 'your cube'} to wake it up.`,
+				() => {
+					try {
+						device.gatt?.disconnect();
+					} catch {
+						/* ignore */
+					}
+				}
+			);
+
+		let gatt = await connectGatt();
 
 		bluetoothState.setStatusMessage('Discovering services…');
-		const services = await gatt.getPrimaryServices();
+		let services: BluetoothRemoteGATTService[];
+		try {
+			if (!gatt.connected) {
+				gatt = await connectGatt();
+			}
+			services = await gatt.getPrimaryServices();
+		} catch (svcErr: any) {
+			// After a recent disconnect, the OS BLE stack or cube may briefly drop the GATT server
+			// right as connect() resolves. Retry once after a short settle delay.
+			const isDisconnectedErr =
+				!gatt.connected ||
+				svcErr?.message?.includes('GATT Server is disconnected') ||
+				svcErr?.name === 'NetworkError';
+			if (!isDisconnectedErr) throw svcErr;
+
+			console.warn('[F2LTrainer] GATT disconnected during service discovery, retrying once…', svcErr);
+			await new Promise((r) => setTimeout(r, 300));
+			gatt = await connectGatt();
+			services = await gatt.getPrimaryServices();
+		}
 		const serviceUuids = new Set<string>();
 		for (const s of services) {
 			let u = s.uuid;
@@ -216,7 +257,7 @@ export async function connectPermittedDevice(
 		return conn;
 	} catch (e: any) {
 		console.error('[F2LTrainer] Permitted device connection failed:', e);
-		bluetoothState.setErrorMessage(e.toString());
+		// Do NOT set errorMessage here — callers decide how to surface the error.
 		throw e;
 	} finally {
 		if (!wasConnecting) {
@@ -244,8 +285,20 @@ export async function connectCube(savedCube?: SavedCube) {
 	console.log('[F2LTrainer] Connecting to cube...', savedCube?.deviceName || 'new');
 
 	try {
-		// Step 2: Attempt silent reconnect first if savedCube is provided and getDevices() is supported
+		const skipSilentReconnect =
+			savedCube != null &&
+			lastSilentFailure != null &&
+			lastSilentFailure.id === savedCube.id &&
+			Date.now() - lastSilentFailure.at < 30000;
+
+		if (skipSilentReconnect) {
+			console.log('[F2LTrainer] Skipping silent reconnect after recent failure – opening picker directly');
+			lastSilentFailure = null;
+		}
+
+		// Step 1: Attempt silent reconnect first if savedCube is provided and getDevices() is supported
 		if (
+			!skipSilentReconnect &&
 			savedCube &&
 			typeof navigator !== 'undefined' &&
 			'bluetooth' in navigator &&
@@ -256,23 +309,38 @@ export async function connectCube(savedCube?: SavedCube) {
 				const permittedDevices = await navigator.bluetooth.getDevices();
 				const matchedDevice = permittedDevices.find(
 					(d) =>
+						// Match by stable browser device ID first (most reliable)
 						(savedCube.bluetoothDeviceId && d.id === savedCube.bluetoothDeviceId) ||
+						// Fall back to our stored hardware id (MAC for GAN/MoYu, device name for QiYi)
 						(savedCube.id && d.id === savedCube.id) ||
-						(savedCube.deviceName && d.name === savedCube.deviceName) ||
-						(savedCube.customName && d.name === savedCube.customName)
+						// Fall back to the raw BLE advertised device name
+						(savedCube.deviceName && d.name === savedCube.deviceName)
+						// Note: customName is NOT matched here — it's user-editable and won't match the BLE name
 				);
 
 				if (matchedDevice) {
 					console.log('[F2LTrainer] Found permitted device for saved cube:', matchedDevice.name, matchedDevice.id);
 					try {
 						await connectPermittedDevice(matchedDevice, savedCube);
+						lastSilentFailure = null;
 						return; // Successfully connected silently!
 					} catch (silentErr: any) {
 						console.warn('[F2LTrainer] Silent reconnect to permitted device failed:', silentErr);
-						bluetoothState.setErrorMessage(
-							`Could not reach ${savedCube.customName || savedCube.deviceName || 'cube'}. Turn a layer to wake it up.`
-						);
-						return; // Do not fall through to requestDevice (user gesture will have expired)
+						lastSilentFailure = { id: savedCube.id, at: Date.now() };
+						// NetworkError means the OS Bluetooth stack rejected the connection (e.g. after a long idle).
+						// Fall through to the browser picker so the user can still connect via the chooser dialog.
+						const isNetworkError =
+							silentErr?.name === 'NetworkError' || silentErr?.message?.includes('Connection Error');
+						if (!isNetworkError) {
+							// For timeout / no-device errors, show a friendly hint instead of opening the picker.
+							bluetoothState.setErrorMessage(
+								`Could not reach ${savedCube.customName || savedCube.deviceName || 'cube'}. Turn a layer to wake it up, or click Connect again to open the Bluetooth picker.`
+							);
+							return;
+						}
+						// NetworkError: fall through to requestDevice picker below
+						console.log('[F2LTrainer] NetworkError on silent reconnect – falling back to browser picker');
+						bluetoothState.setStatusMessage('Opening Bluetooth picker…');
 					}
 				} else {
 					console.log('[F2LTrainer] Saved cube not found in permitted devices, falling back to picker');
@@ -337,12 +405,17 @@ export async function connectCube(savedCube?: SavedCube) {
 		}
 
 		await setupActiveConnection(conn, savedCube, resolvedBluetoothDeviceId);
+		lastSilentFailure = null;
 	} catch (e: any) {
 		console.error('[F2LTrainer] Connection failed:', e);
-		if (e.name !== 'NotFoundError' && e.message !== 'User cancelled the requestDevice() chooser.') {
-			bluetoothState.setErrorMessage(e.toString());
-		} else {
+		if (e.name === 'NotFoundError' || e.message === 'User cancelled the requestDevice() chooser.') {
 			console.log('[F2LTrainer] Connection cancelled by user');
+		} else if (e.name === 'SecurityError') {
+			bluetoothState.setErrorMessage(
+				`Could not reach ${savedCube?.customName || savedCube?.deviceName || 'cube'}. Turn a layer to wake it up, or click Connect again to open the Bluetooth picker.`
+			);
+		} else {
+			bluetoothState.setErrorMessage(e.toString());
 		}
 	} finally {
 		bluetoothState.setIsConnecting(false);

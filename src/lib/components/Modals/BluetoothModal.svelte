@@ -399,11 +399,9 @@
 				<!-- Top row: Toggle & Label -->
 				<div class="flex items-center justify-between gap-2">
 					<div class="flex flex-col text-left">
-						<span class="text-sm font-semibold text-gray-900 dark:text-white"
-							>Auto-connect to nearby cubes</span
-						>
+						<span class="text-sm font-semibold text-gray-900 dark:text-white">Auto-connect</span>
 						<span class="text-xs text-gray-500 dark:text-gray-400">
-							Connects automatically when you turn a saved cube
+							Connects automatically to saved cubes
 						</span>
 					</div>
 					<Toggle
@@ -435,7 +433,8 @@
 									Enable One-Click Reconnect (No Pop-ups)
 								</p>
 								<p class="leading-relaxed text-blue-900/90 dark:text-blue-200/90">
-									By default, desktop browsers ask for permission on each visit. To enable persistent reconnection:
+									By default, desktop browsers ask for permission on each visit. To enable
+									persistent reconnection:
 								</p>
 
 								<!-- Google Chrome instructions -->

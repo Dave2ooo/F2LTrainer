@@ -56,9 +56,9 @@ class SavedCubesSyncService {
 
 		try {
 			const convexUpdates: any = {};
-			if (updates.customName) convexUpdates.name = updates.customName;
-			if (updates.macAddress) convexUpdates.macAddress = updates.macAddress;
-			if (updates.lastConnected) convexUpdates.lastConnected = updates.lastConnected;
+			if (updates.customName != null) convexUpdates.name = updates.customName;
+			if (updates.macAddress != null) convexUpdates.macAddress = updates.macAddress;
+			if (updates.lastConnected != null) convexUpdates.lastConnected = updates.lastConnected;
 
 			// Handle deletedAt for undeletion (undefined means undelete)
 			if ('deletedAt' in updates) {

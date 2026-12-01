@@ -217,10 +217,12 @@ export const savedCubesState = {
 			if (remoteCubes.length > 0) {
 				cubes = remoteCubes;
 				saveCubesToStorage(cubes);
-				startAutoConnectWatcher();
 			}
 		} catch (error) {
 			console.error('Failed to handle page load sync for saved cubes:', error);
+		} finally {
+			// Always start watching — even when Convex is unreachable, local cubes should auto-connect
+			startAutoConnectWatcher();
 		}
 	}
 };

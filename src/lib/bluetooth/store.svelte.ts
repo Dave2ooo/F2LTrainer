@@ -82,10 +82,16 @@ export const bluetoothState = {
 		if (connected) {
 			errorMessage = null;
 		} else {
+			// Clear all connection-scoped state so stale values aren't shown
+			// after disconnecting or before the next cube reports its own values.
 			facelet = null;
 			lastMove = null;
 			moveCounter = 0;
 			history = [];
+			batteryLevel = null;
+			deviceName = null;
+			deviceId = null;
+			deviceMac = null;
 		}
 	},
 	setDeviceName(name: string | null) {
