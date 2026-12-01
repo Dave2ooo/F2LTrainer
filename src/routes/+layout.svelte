@@ -15,6 +15,7 @@
 	import { setupConvex } from 'convex-svelte';
 	import { ClerkProvider } from 'svelte-clerk';
 	import ConvexClerkSync from './ConvexClerkSync.svelte';
+	import { startAutoConnectWatcher } from '$lib/bluetooth';
 
 	let { children } = $props();
 	setupConvex(PUBLIC_CONVEX_URL);
@@ -34,6 +35,9 @@
 		// Initialize the PWA manager which centralizes service worker
 		// registration and `beforeinstallprompt` handling.
 		startPwaManager();
+
+		// Start background BLE advertisement watcher for saved smart cubes
+		startAutoConnectWatcher();
 
 		// Initialize the wake lock manager to prevent screen from sleeping
 		$effect(() => {
