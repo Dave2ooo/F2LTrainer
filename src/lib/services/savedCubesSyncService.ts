@@ -124,7 +124,9 @@ class SavedCubesSyncService {
 					const local = localCubes.find(
 						(l) =>
 							l.uuid === s.uuid ||
-							(s.macAddress && l.macAddress && l.macAddress.toLowerCase() === s.macAddress.toLowerCase()) ||
+							(s.macAddress &&
+								l.macAddress &&
+								l.macAddress.toLowerCase() === s.macAddress.toLowerCase()) ||
 							(s.name && (l.customName === s.name || l.deviceName === s.name))
 					);
 					const localIsNewer = !!local && (local.lastModified || 0) > s.lastModified;
@@ -134,7 +136,9 @@ class SavedCubesSyncService {
 						deviceName: local?.deviceName,
 						bluetoothDeviceId: local?.bluetoothDeviceId,
 						customName: localIsNewer && local?.customName ? local.customName : s.name,
-						macAddress: (localIsNewer && local?.macAddress ? local.macAddress : s.macAddress) || local?.macAddress,
+						macAddress:
+							(localIsNewer && local?.macAddress ? local.macAddress : s.macAddress) ||
+							local?.macAddress,
 						dateAdded: Math.min(s.dateAdded, local?.dateAdded || s.dateAdded),
 						lastConnected: Math.max(s.lastConnected, local?.lastConnected || 0),
 						lastModified: Math.max(s.lastModified, local?.lastModified || 0)
@@ -144,7 +148,8 @@ class SavedCubesSyncService {
 					// Check if the server record is deleted
 					const serverRecord = serverCubes.find((s) => s.uuid === c.uuid);
 					const local = localCubes.find((l) => l.uuid === c.uuid);
-					const localIsNewer = !!local && (local.lastModified || 0) > (serverRecord?.lastModified || 0);
+					const localIsNewer =
+						!!local && (local.lastModified || 0) > (serverRecord?.lastModified || 0);
 					if (serverRecord?.deletedAt) {
 						// Only treat as deleted if local doesn't have a newer undeleted version
 						return localIsNewer && !local?.deletedAt;
@@ -156,7 +161,9 @@ class SavedCubesSyncService {
 				const exists = mergedCubes.some(
 					(m) =>
 						m.uuid === local.uuid ||
-						(local.macAddress && m.macAddress && m.macAddress.toLowerCase() === local.macAddress.toLowerCase())
+						(local.macAddress &&
+							m.macAddress &&
+							m.macAddress.toLowerCase() === local.macAddress.toLowerCase())
 				);
 				if (!exists && !local.deletedAt) {
 					mergedCubes.push(local);
@@ -188,7 +195,9 @@ class SavedCubesSyncService {
 				const local = localCubes.find(
 					(l) =>
 						l.uuid === s.uuid ||
-						(s.macAddress && l.macAddress && l.macAddress.toLowerCase() === s.macAddress.toLowerCase()) ||
+						(s.macAddress &&
+							l.macAddress &&
+							l.macAddress.toLowerCase() === s.macAddress.toLowerCase()) ||
 						(s.name && (l.customName === s.name || l.deviceName === s.name))
 				);
 				const localIsNewer = !!local && (local.lastModified || 0) > s.lastModified;
@@ -198,7 +207,9 @@ class SavedCubesSyncService {
 					deviceName: local?.deviceName,
 					bluetoothDeviceId: local?.bluetoothDeviceId,
 					customName: localIsNewer && local?.customName ? local.customName : s.name,
-					macAddress: (localIsNewer && local?.macAddress ? local.macAddress : s.macAddress) || local?.macAddress,
+					macAddress:
+						(localIsNewer && local?.macAddress ? local.macAddress : s.macAddress) ||
+						local?.macAddress,
 					dateAdded: Math.min(s.dateAdded, local?.dateAdded || s.dateAdded),
 					lastConnected: Math.max(s.lastConnected, local?.lastConnected || 0),
 					lastModified: Math.max(s.lastModified, local?.lastModified || 0)
@@ -209,7 +220,9 @@ class SavedCubesSyncService {
 				const exists = cubes.some(
 					(m) =>
 						m.uuid === local.uuid ||
-						(local.macAddress && m.macAddress && m.macAddress.toLowerCase() === local.macAddress.toLowerCase())
+						(local.macAddress &&
+							m.macAddress &&
+							m.macAddress.toLowerCase() === local.macAddress.toLowerCase())
 				);
 				if (!exists && !local.deletedAt) {
 					cubes.push(local);
