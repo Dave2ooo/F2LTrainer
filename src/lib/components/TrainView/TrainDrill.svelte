@@ -105,6 +105,12 @@
 	// Derived: is drill running (TwistyPlayer visible)
 	let isDrillRunning = $derived(drillPhase !== 'stopped');
 
+	// Derived: grey out cube pieces after first move when drillHideTwistyPlayer is enabled
+	let hideDrillStickers = $derived(
+		!!sessionState.activeSession?.settings.drillHideTwistyPlayer &&
+			(drillPhase === 'executing' || (drillPhase === 'solving' && alg.trim().length > 0))
+	);
+
 	// Derived: latest saved cube for smart connect
 	let latestSavedCube = $derived.by(() => {
 		if (savedCubesState.cubes.length === 0) return null;
@@ -465,17 +471,6 @@
 			globalState.hasUsedTwistyPlayer = true;
 		}}
 	>
-		<!-- Hide overlay for Drill Mode -->
-		{#if sessionState.activeSession?.settings.drillHideTwistyPlayer && (drillPhase === 'executing' || (drillPhase === 'solving' && alg && alg.trim().length > 0))}
-			<div
-				class="absolute inset-0 z-40 flex items-center justify-center rounded-xl bg-gray-100 dark:bg-gray-800"
-			>
-				<P class="px-4 text-center text-xl font-semibold text-gray-500 dark:text-gray-400">
-					Solving...
-				</P>
-			</div>
-		{/if}
-
 		{#if drillPhase === 'transitioning'}
 			<div
 				class="absolute inset-0 z-50 flex items-center justify-center rounded-xl bg-green-500/10 backdrop-blur-[1px]"
@@ -527,8 +522,10 @@
 				enableEOColoring={sessionState.activeSession?.settings.trainLearnEO ??
 					DEFAULT_SETTINGS.trainLearnEO}
 				scrambleSelection={currentTrainCase.scramble}
-				stickering={sessionState.activeSession?.settings.trainHintStickering ??
-					DEFAULT_SETTINGS.trainHintStickering}
+				stickering={hideDrillStickers
+					? 'all-grey'
+					: (sessionState.activeSession?.settings.trainHintStickering ??
+						DEFAULT_SETTINGS.trainHintStickering)}
 				backView={sessionState.activeSession?.settings.backView || 'none'}
 				backViewEnabled={sessionState.activeSession?.settings.backViewEnabled || false}
 				experimentalDragInput="auto"

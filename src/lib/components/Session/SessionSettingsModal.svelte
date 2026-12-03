@@ -377,10 +377,10 @@
 									</div>
 									<div class="mt-4 border-t border-gray-200 pt-3 dark:border-gray-700">
 										<Checkbox bind:checked={settings.drillHideTwistyPlayer}>
-											Hide Cube After First Move
+											Hide Cube Colors After First Move
 										</Checkbox>
 										<p class="mt-1 ml-6 text-xs text-gray-500 dark:text-gray-400">
-											The virtual cube will disappear once you start solving, forcing you to rely on
+											The cube pieces will turn grey once you start solving, forcing you to rely on
 											memory.
 										</p>
 									</div>

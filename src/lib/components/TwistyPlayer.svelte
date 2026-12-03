@@ -38,7 +38,7 @@
 		side: Side;
 		crossColor: StickerColor;
 		frontColor: StickerColor;
-		stickering?: HintStickering;
+		stickering?: HintStickering | 'all-grey';
 		controlPanel?: 'bottom-row' | 'none';
 		experimentalDragInput?: 'auto' | 'none';
 		// `size` removed: use `class` for responsive sizing instead
@@ -154,13 +154,16 @@
 		void stickeringString;
 		void isPlayerInitialized;
 
-		if (!el || !isPlayerInitialized || !stickeringString) {
+		if (!el || !isPlayerInitialized) {
 			return;
 		}
 
 		const player = el as any;
-		player.experimentalStickeringMaskOrbits = stickeringString;
-		applyEOColorIfNeeded();
+		player.experimentalStickeringMaskOrbits =
+			stickeringString ?? 'EDGES:------------,CORNERS:--------,CENTERS:------';
+		if (stickering !== 'all-grey') {
+			applyEOColorIfNeeded();
+		}
 	});
 
 	// Auto-reset animation when key props change
@@ -216,6 +219,9 @@
 	const TWISTY_PLAYER_INIT_DELAY = 100; // Delay in ms to ensure TwistyPlayer is fully initialized
 
 	let stickeringString = $derived.by(() => {
+		if (stickering === 'all-grey') {
+			return 'EDGES:IIIIIIIIIIII,CORNERS:IIIIIIII,CENTERS:IIIIII';
+		}
 		if (stickering === 'centers-only') {
 			// 12 'I' chars for edges and 8 'I' chars for corners to ignore all their stickers
 			return 'EDGES:IIIIIIIIIIII,CORNERS:IIIIIIII,CENTERS:------';
